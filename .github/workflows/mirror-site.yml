@@ -82,7 +82,7 @@ jobs:
             [ -z "$path" ] && continue
             mkdir -p "$(dirname "$path")"
             tmp="$(mktemp)"
-            code=$(curl -sSL --compressed --max-time 120 --retry 4 --retry-delay 5 \
+            code=$(curl -sSL --compressed --connect-timeout 8 --max-time 25 --retry 2 --retry-delay 3 \
                         -A "$UA" -H "Accept: */*" -H "Referer: $BASE" \
                         -o "$tmp" -w '%{http_code}' "$BASE$path" 2>/dev/null || echo 000)
             size=$(stat -c%s "$tmp" 2>/dev/null || echo 0)
@@ -92,7 +92,7 @@ jobs:
               rm -f "$tmp"
             fi
             printf '%s\t%s\t%s\n' "$code" "$size" "$path" | tee -a mirror-status.txt
-            sleep 1.5
+            sleep 0.8
           done
 
       - name: Commit fetched files
