@@ -9,6 +9,62 @@ on:
 permissions:
   contents: write
 
+env:
+  TARGETS: |
+            index.html
+            about.html
+            service.html
+            portfolio.html
+            contact.html
+            robots.txt
+            sitemap.xml
+            css/about.css
+            css/contact.css
+            css/gallery-carousel.css
+            css/portfolio.css
+            css/service.css
+            img/12.webp
+            img/about_large.webp
+            img/gallery/1.jpg
+            img/gallery/10.jpg
+            img/gallery/11.jpg
+            img/gallery/12.jpg
+            img/gallery/13.jpg
+            img/gallery/2.jpg
+            img/gallery/21.jpg
+            img/gallery/22.jpg
+            img/gallery/3.jpg
+            img/gallery/5.jpg
+            img/gallery/6.jpg
+            img/gallery/7.jpg
+            img/gallery/8.jpg
+            img/gallery/9.jpg
+            img/gallery/galery-preview-1.jpg
+            img/gallery/galery-preview-4.jpg
+            img/gallery/service-1.jpg
+            img/gallery/service-2.jpg
+            img/gallery/service-3.jpg
+            img/gallery/service-5.jpg
+            img/hero_mob.webp
+            img/reel1-poster.webp
+            img/reel1.mp4
+            img/reel2-poster.webp
+            img/reel2.mp4
+            img/reel3-poster.webp
+            img/reel3.mp4
+            img/reel4-poster.webp
+            img/reel4.mp4
+            img/reel5-poster.webp
+            img/reel5.mp4
+            img/reel6-poster.webp
+            img/reel6.mp4
+            js/contact.js
+            js/gallery.js
+            js/reels.js
+            js/service.js
+            mail/contact.js
+            mail/jqBootstrapValidation.min.js
+
 jobs:
   mirror:
     runs-on: ubuntu-latest
@@ -22,11 +78,11 @@ jobs:
           BASE="https://www.valenxsalon.in/"
           : > mirror-status.txt
 
-          fetch() {
-            path="$1"
+          printf '%s\n' "$TARGETS" | while IFS= read -r path; do
+            [ -z "$path" ] && continue
             mkdir -p "$(dirname "$path")"
             tmp="$(mktemp)"
-            code=$(curl -sSL --compressed --max-time 90 --retry 4 --retry-delay 5 \
+            code=$(curl -sSL --compressed --max-time 120 --retry 4 --retry-delay 5 \
                         -A "$UA" -H "Accept: */*" -H "Referer: $BASE" \
                         -o "$tmp" -w '%{http_code}' "$BASE$path" 2>/dev/null || echo 000)
             size=$(stat -c%s "$tmp" 2>/dev/null || echo 0)
@@ -36,66 +92,8 @@ jobs:
               rm -f "$tmp"
             fi
             printf '%s\t%s\t%s\n' "$code" "$size" "$path" | tee -a mirror-status.txt
-            sleep 1.2
-          }
-
-          while IFS= read -r path; do
-            [ -n "$path" ] && fetch "$path"
-          done <<'EOF'
-index.html
-about.html
-service.html
-portfolio.html
-contact.html
-robots.txt
-sitemap.xml
-css/about.css
-css/contact.css
-css/gallery-carousel.css
-css/portfolio.css
-css/service.css
-img/12.webp
-img/about_large.webp
-img/gallery/1.jpg
-img/gallery/10.jpg
-img/gallery/11.jpg
-img/gallery/12.jpg
-img/gallery/13.jpg
-img/gallery/2.jpg
-img/gallery/21.jpg
-img/gallery/22.jpg
-img/gallery/3.jpg
-img/gallery/5.jpg
-img/gallery/6.jpg
-img/gallery/7.jpg
-img/gallery/8.jpg
-img/gallery/9.jpg
-img/gallery/galery-preview-1.jpg
-img/gallery/galery-preview-4.jpg
-img/gallery/service-1.jpg
-img/gallery/service-2.jpg
-img/gallery/service-3.jpg
-img/gallery/service-5.jpg
-img/hero_mob.webp
-img/reel1-poster.webp
-img/reel1.mp4
-img/reel2-poster.webp
-img/reel2.mp4
-img/reel3-poster.webp
-img/reel3.mp4
-img/reel4-poster.webp
-img/reel4.mp4
-img/reel5-poster.webp
-img/reel5.mp4
-img/reel6-poster.webp
-img/reel6.mp4
-js/contact.js
-js/gallery.js
-js/reels.js
-js/service.js
-mail/contact.js
-mail/jqBootstrapValidation.min.js
-EOF
+            sleep 1.5
+          done
 
       - name: Commit fetched files
         if: always()
