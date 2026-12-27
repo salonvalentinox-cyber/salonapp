@@ -16,104 +16,92 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Mirror the live site byte-for-byte
+      - name: Fetch raw files (never deletes existing ones)
         run: |
           UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
           BASE="https://www.valenxsalon.in/"
           : > mirror-status.txt
 
           fetch() {
-            url="$1"; dest="$2"
-            mkdir -p "$(dirname "$dest")"
-            code=$(curl -sSL --compressed --max-time 40 --retry 3 --retry-delay 2 \
-                        -A "$UA" -H "Accept: */*" -e "$BASE" \
-                        -o "$dest" -w '%{http_code}' "$url" 2>/dev/null || echo 000)
-            size=$(stat -c%s "$dest" 2>/dev/null || echo 0)
-            printf '%s\t%s\t%s\t%s\n' "$code" "$size" "$dest" "$url" | tee -a mirror-status.txt
-            [ "$code" = "200" ] || rm -f "$dest"
+            path="$1"
+            mkdir -p "$(dirname "$path")"
+            tmp="$(mktemp)"
+            code=$(curl -sSL --compressed --max-time 90 --retry 4 --retry-delay 5 \
+                        -A "$UA" -H "Accept: */*" -H "Referer: $BASE" \
+                        -o "$tmp" -w '%{http_code}' "$BASE$path" 2>/dev/null || echo 000)
+            size=$(stat -c%s "$tmp" 2>/dev/null || echo 0)
+            if [ "$code" = "200" ] && [ "$size" -gt 0 ]; then
+              mv "$tmp" "$path"
+            else
+              rm -f "$tmp"
+            fi
+            printf '%s\t%s\t%s\n' "$code" "$size" "$path" | tee -a mirror-status.txt
+            sleep 1.2
           }
 
-          # 1. all known pages
-          for page in index.html about.html service.html portfolio.html contact.html; do
-            fetch "https://www.valenxsalon.in/$page" "$page"
-            sleep 0.4
-          done
-          fetch "https://www.valenxsalon.in/robots.txt" "robots.txt"
-          fetch "https://www.valenxsalon.in/sitemap.xml" "sitemap.xml"
-          fetch "https://www.valenxsalon.in/mail/contact.js" "mail/contact.js"
-          fetch "https://www.valenxsalon.in/mail/jqBootstrapValidation.min.js" "mail/jqBootstrapValidation.min.js"
+          while IFS= read -r path; do
+            [ -n "$path" ] && fetch "$path"
+          done <<'EOF'
+index.html
+about.html
+service.html
+portfolio.html
+contact.html
+robots.txt
+sitemap.xml
+css/about.css
+css/contact.css
+css/gallery-carousel.css
+css/portfolio.css
+css/service.css
+img/12.webp
+img/about_large.webp
+img/gallery/1.jpg
+img/gallery/10.jpg
+img/gallery/11.jpg
+img/gallery/12.jpg
+img/gallery/13.jpg
+img/gallery/2.jpg
+img/gallery/21.jpg
+img/gallery/22.jpg
+img/gallery/3.jpg
+img/gallery/5.jpg
+img/gallery/6.jpg
+img/gallery/7.jpg
+img/gallery/8.jpg
+img/gallery/9.jpg
+img/gallery/galery-preview-1.jpg
+img/gallery/galery-preview-4.jpg
+img/gallery/service-1.jpg
+img/gallery/service-2.jpg
+img/gallery/service-3.jpg
+img/gallery/service-5.jpg
+img/hero_mob.webp
+img/reel1-poster.webp
+img/reel1.mp4
+img/reel2-poster.webp
+img/reel2.mp4
+img/reel3-poster.webp
+img/reel3.mp4
+img/reel4-poster.webp
+img/reel4.mp4
+img/reel5-poster.webp
+img/reel5.mp4
+img/reel6-poster.webp
+img/reel6.mp4
+js/contact.js
+js/gallery.js
+js/reels.js
+js/service.js
+mail/contact.js
+mail/jqBootstrapValidation.min.js
+EOF
 
-          # 2. every same-host asset referenced by those pages / stylesheets / scripts
-          python3 - <<'PY'
-          import os, re, subprocess, time, urllib.parse
-
-          BASE = "https://www.valenxsalon.in/"
-          HOSTS = {"valenxsalon.in", "www.valenxsalon.in"}
-          UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
-          done = set()
-          queue = []
-
-          def add(ref, base):
-              if not ref or ref.startswith(("data:", "mailto:", "tel:", "javascript:", "#", "//")):
-                  return
-              u = urllib.parse.urljoin(base, ref).split("#")[0]
-              if urllib.parse.urlsplit(u).netloc.lower() in HOSTS and u not in done:
-                  queue.append(u)
-
-          def scan(path):
-              try:
-                  text = open(path, encoding="utf-8", errors="replace").read()
-              except FileNotFoundError:
-                  return
-              for m in re.finditer(r'''(?:src|href)\s*=\s*["']([^"']+)["']''', text):
-                  add(m.group(1), BASE)
-              for m in re.finditer(r'''url\(\s*["']?([^"')]+)["']?\s*\)''', text):
-                  add(m.group(1), BASE)
-              for m in re.finditer(r'''srcset\s*=\s*["']([^"']+)["']''', text):
-                  for part in m.group(1).split(","):
-                      add(part.strip().split(" ")[0], BASE)
-
-          for f in ["index.html", "about.html", "service.html", "portfolio.html", "contact.html",
-                    "css/style.css", "css/mobile.css", "css/vx-fixes.css"]:
-              done.add(BASE + f)
-              done.add(BASE)
-              scan(f)
-
-          for _ in range(400):
-              if not queue:
-                  break
-              url = queue.pop(0)
-              if url in done:
-                  continue
-              done.add(url)
-              rel = urllib.parse.urlsplit(url).path.lstrip("/") or "index.html"
-              if rel.endswith("/"):
-                  rel += "index.html"
-              os.makedirs(os.path.dirname(rel) or ".", exist_ok=True)
-              code = subprocess.run(
-                  ["curl", "-sSL", "--compressed", "--max-time", "40", "--retry", "2",
-                   "-A", UA, "-e", BASE, "-o", rel, "-w", "%{http_code}", url],
-                  capture_output=True, text=True).stdout.strip()
-              size = os.path.getsize(rel) if os.path.exists(rel) else 0
-              line = f"{code}\t{size}\t{rel}\t{url}"
-              print(line, flush=True)
-              open("mirror-status.txt", "a").write(line + "\n")
-              if code != "200":
-                  if os.path.exists(rel):
-                      os.remove(rel)
-                  continue
-              if rel.endswith((".html", ".css", ".js", ".xml", ".webmanifest", ".txt")):
-                  scan(rel)
-              time.sleep(0.25)
-          PY
-
-      - name: Commit mirrored files back to this branch
+      - name: Commit fetched files
         if: always()
         run: |
-          set -x
           git config user.name "mirror-bot"
           git config user.email "mirror-bot@users.noreply.github.com"
           git add -A
-          git commit -m "Raw mirror: all pages, css, js, libs, images" || echo "nothing to commit"
+          git commit -m "Raw files fetched from https://www.valenxsalon.in" || echo "nothing to commit"
           git push || echo "PUSH FAILED"
