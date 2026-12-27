@@ -18,112 +18,102 @@ jobs:
 
       - name: Mirror the live site byte-for-byte
         run: |
-          python3 - <<'PY'
-          import re, os, sys, urllib.parse, http.client, gzip, zlib, io
+          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+          BASE="https://www.valenxsalon.in/"
+          : > mirror-status.txt
 
-          HOSTS = {"valenxsalon.in", "www.valenxsalon.in"}
+          fetch() {
+            url="$1"; dest="$2"
+            mkdir -p "$(dirname "$dest")"
+            code=$(curl -sSL --compressed --max-time 40 --retry 3 --retry-delay 2 \
+                        -A "$UA" -H "Accept: */*" -e "$BASE" \
+                        -o "$dest" -w '%{http_code}' "$url" 2>/dev/null || echo 000)
+            size=$(stat -c%s "$dest" 2>/dev/null || echo 0)
+            printf '%s\t%s\t%s\t%s\n' "$code" "$size" "$dest" "$url" | tee -a mirror-status.txt
+            [ "$code" = "200" ] || rm -f "$dest"
+          }
+
+          # 1. all known pages
+          for page in index.html about.html service.html portfolio.html contact.html; do
+            fetch "https://www.valenxsalon.in/$page" "$page"
+            sleep 0.4
+          done
+          fetch "https://www.valenxsalon.in/robots.txt" "robots.txt"
+          fetch "https://www.valenxsalon.in/sitemap.xml" "sitemap.xml"
+          fetch "https://www.valenxsalon.in/mail/contact.js" "mail/contact.js"
+          fetch "https://www.valenxsalon.in/mail/jqBootstrapValidation.min.js" "mail/jqBootstrapValidation.min.js"
+
+          # 2. every same-host asset referenced by those pages / stylesheets / scripts
+          python3 - <<'PY'
+          import os, re, subprocess, time, urllib.parse
+
           BASE = "https://www.valenxsalon.in/"
-          OUT = "mirror"
+          HOSTS = {"valenxsalon.in", "www.valenxsalon.in"}
           UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                 "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
-          log = open("mirror.log", "w", encoding="utf-8")
+          done = set()
+          queue = []
 
-          def get(url):
-              parts = urllib.parse.urlsplit(url)
-              for attempt in range(3):
-                  try:
-                      conn = http.client.HTTPSConnection(parts.netloc, timeout=40)
-                      path = parts.path or "/"
-                      if parts.query:
-                          path += "?" + parts.query
-                      conn.request("GET", path, headers={
-                          "User-Agent": UA,
-                          "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-                          "Accept-Language": "en-US,en;q=0.9",
-                          "Accept-Encoding": "gzip, deflate",
-                          "Connection": "close",
-                          "Referer": BASE,
-                      })
-                      r = conn.getresponse()
-                      data = r.read()
-                      enc = (r.getheader("Content-Encoding") or "").lower()
-                      ctype = r.getheader("Content-Type") or ""
-                      if "gzip" in enc:
-                          data = gzip.decompress(data)
-                      elif "deflate" in enc:
-                          try: data = zlib.decompress(data)
-                          except zlib.error: data = zlib.decompress(data, -15)
-                      conn.close()
-                      return r.status, ctype, data
-                  except Exception as e:
-                      if attempt == 2:
-                          return 0, str(e), b""
-              return 0, "error", b""
+          def add(ref, base):
+              if not ref or ref.startswith(("data:", "mailto:", "tel:", "javascript:", "#", "//")):
+                  return
+              u = urllib.parse.urljoin(base, ref).split("#")[0]
+              if urllib.parse.urlsplit(u).netloc.lower() in HOSTS and u not in done:
+                  queue.append(u)
 
-          def local_path(url):
-              p = urllib.parse.urlsplit(url).path
-              if p in ("", "/"):
-                  return "index.html"
-              p = p.lstrip("/")
-              if p.endswith("/"):
-                  p += "index.html"
-              return p
+          def scan(path):
+              try:
+                  text = open(path, encoding="utf-8", errors="replace").read()
+              except FileNotFoundError:
+                  return
+              for m in re.finditer(r'''(?:src|href)\s*=\s*["']([^"']+)["']''', text):
+                  add(m.group(1), BASE)
+              for m in re.finditer(r'''url\(\s*["']?([^"')]+)["']?\s*\)''', text):
+                  add(m.group(1), BASE)
+              for m in re.finditer(r'''srcset\s*=\s*["']([^"']+)["']''', text):
+                  for part in m.group(1).split(","):
+                      add(part.strip().split(" ")[0], BASE)
 
-          queue = [BASE]
-          seen = set()
-          saved = []
-          while queue and len(seen) < 200:
+          for f in ["index.html", "about.html", "service.html", "portfolio.html", "contact.html",
+                    "css/style.css", "css/mobile.css", "css/vx-fixes.css"]:
+              done.add(BASE + f)
+              done.add(BASE)
+              scan(f)
+
+          for _ in range(400):
+              if not queue:
+                  break
               url = queue.pop(0)
-              if url in seen:
+              if url in done:
                   continue
-              seen.add(url)
-              status, ctype, data = get(url)
-              line = f"{status}\t{len(data)}\t{ctype[:40]}\t{url}"
+              done.add(url)
+              rel = urllib.parse.urlsplit(url).path.lstrip("/") or "index.html"
+              if rel.endswith("/"):
+                  rel += "index.html"
+              os.makedirs(os.path.dirname(rel) or ".", exist_ok=True)
+              code = subprocess.run(
+                  ["curl", "-sSL", "--compressed", "--max-time", "40", "--retry", "2",
+                   "-A", UA, "-e", BASE, "-o", rel, "-w", "%{http_code}", url],
+                  capture_output=True, text=True).stdout.strip()
+              size = os.path.getsize(rel) if os.path.exists(rel) else 0
+              line = f"{code}\t{size}\t{rel}\t{url}"
               print(line, flush=True)
-              log.write(line + "\n")
-              if status != 200 or not data:
+              open("mirror-status.txt", "a").write(line + "\n")
+              if code != "200":
+                  if os.path.exists(rel):
+                      os.remove(rel)
                   continue
-              path = os.path.join(OUT, local_path(url))
-              os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-              with open(path, "wb") as fh:
-                  fh.write(data)
-              saved.append(path)
-
-              if "html" in ctype or path.endswith((".html", ".htm", ".css")):
-                  try:
-                      text = data.decode("utf-8", "replace")
-                  except Exception:
-                      text = ""
-                  refs = set()
-                  for m in re.finditer(r'''(?:src|href)\s*=\s*["']([^"']+)["']''', text):
-                      refs.add(m.group(1))
-                  for m in re.finditer(r'''url\(\s*["']?([^"')]+)["']?\s*\)''', text):
-                      refs.add(m.group(1))
-                  for m in re.finditer(r'''srcset\s*=\s*["']([^"']+)["']''', text):
-                      for part in m.group(1).split(","):
-                          refs.add(part.strip().split(" ")[0])
-                  for ref in refs:
-                      if ref.startswith(("data:", "mailto:", "tel:", "javascript:", "#")):
-                          continue
-                      absolute = urllib.parse.urljoin(url, ref)
-                      host = urllib.parse.urlsplit(absolute).netloc.lower()
-                      clean = absolute.split("#")[0]
-                      if host in HOSTS and clean not in seen:
-                          queue.append(clean)
-
-          print(f"--- saved {len(saved)} files ---")
-          for s in sorted(saved):
-              print(s)
+              if rel.endswith((".html", ".css", ".js", ".xml", ".webmanifest", ".txt")):
+                  scan(rel)
+              time.sleep(0.25)
           PY
 
       - name: Commit mirrored files back to this branch
         if: always()
         run: |
           set -x
-          cp -a mirror/. .
-          rm -rf mirror
           git config user.name "mirror-bot"
           git config user.email "mirror-bot@users.noreply.github.com"
           git add -A
-          git commit -m "Raw mirror of https://www.valenxsalon.in" || echo "nothing to commit"
+          git commit -m "Raw mirror: all pages, css, js, libs, images" || echo "nothing to commit"
           git push || echo "PUSH FAILED"
